@@ -40,4 +40,4 @@ jobs:
         uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57
 
       - name: Test skeleton release selection and its wiring
-        run: uv run --no-project --with packaging python3 .github/tests/select-skeleton-ref.test.py
+        run: uv run --no-project --with packaging --with pyyaml python3 .github/tests/select-skeleton-ref.test.py

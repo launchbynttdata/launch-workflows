@@ -87,13 +87,17 @@ jobs:
         uses: launchbynttdata/launch-workflows/.github/actions/get-custom-properties@c57235a204b77b6622a0e99fe29dca5eecf80b2f # 0.15.0
 
       # copier would otherwise apply the skeleton's newest tag, and run its tasks
-      # under --trust, even if the tag sits on an unreviewed commit. The script
-      # comes from this workflow's own commit, and is kept out of the working tree
-      # so it can't be committed with the update.
+      # under --trust, even if the tag sits on an unreviewed commit. It also renders
+      # the version recorded in .copier-answers.yml, so the script requires that to
+      # be a version tag on the skeleton's main branch as well, except for a recopy,
+      # which renders only the selected release. The script comes from this
+      # workflow's own commit, and is kept out of the working tree so it can't be
+      # committed with the update.
       - id: select-skeleton-ref
         name: Select a Reviewed Skeleton Release
         env:
           CUSTOM_PROPERTIES: ${{ steps.get-repo-custom-properties.outputs.properties }}
+          RECOPY: ${{ inputs.recopy }}
           SCRIPT_URL: https://raw.githubusercontent.com/launchbynttdata/launch-workflows/${{ job.workflow_sha }}/.github/scripts/select-skeleton-ref.py
         run: |
           set -euo pipefail
@@ -107,7 +111,10 @@ jobs:
           if [ "$PRERELEASE" == "true" ]; then
             FLAGS+=(--prereleases)
           fi
-          REF=$(uv run --no-project --with packaging python3 "$SCRIPT" --answers .copier-answers.yml --skeleton "$SKELETON" "${FLAGS[@]}")
+          if [ "$RECOPY" == "true" ]; then
+            FLAGS+=(--recopy)
+          fi
+          REF=$(uv run --no-project --with packaging --with pyyaml python3 "$SCRIPT" --answers .copier-answers.yml --skeleton "$SKELETON" "${FLAGS[@]}")
           echo "Applying skeleton release ${REF}"
           echo "ref=${REF}" >> "$GITHUB_OUTPUT"
 

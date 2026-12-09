@@ -31,8 +31,53 @@ permissions:
   pull-requests: write
 
 jobs:
+  check-enrolment:
+    name: Check Enrolment
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      enrolled: ${{ steps.properties.outputs.enrolled }}
+      properties: ${{ steps.properties.outputs.properties }}
+    steps:
+      # Repositories whose pr-review-policy is codeowner-review-automerge get skeleton
+      # updates from a central job instead, so this workflow stops there, before it uses
+      # the app key or runs anything from the repository. A property read that fails
+      # fails the run rather than skipping, so an API outage can't silently stop updates.
+      - id: properties
+        name: Read Repository Properties
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          API_URL: ${{ github.api_url }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          PROPERTIES=$(curl --fail --silent --show-error --location \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2026-03-10" \
+            "${API_URL}/repos/${REPOSITORY}/properties/values")
+          POLICY=$(jq -er '[.[] | select(.property_name == "pr-review-policy") | .value]
+            | if length == 1 and (.[0] | type) == "string" then .[0]
+              else error("pr-review-policy is missing or not a single value") end' <<< "$PROPERTIES")
+          if [ "$POLICY" == "codeowner-review-automerge" ]; then
+            ENROLLED=true
+            {
+              echo "### ⏭️ Skipped"
+              echo ""
+              echo "This repository's pr-review-policy is codeowner-review-automerge, so its skeleton updates come from the central job."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            ENROLLED=false
+          fi
+          echo "pr-review-policy: ${POLICY}; enrolled: ${ENROLLED}"
+          echo "enrolled=${ENROLLED}" >> "$GITHUB_OUTPUT"
+          echo "properties=$(jq -c . <<< "$PROPERTIES")" >> "$GITHUB_OUTPUT"
+
   update-from-skeleton:
     name: Update from Skeleton
+    needs: check-enrolment
+    if: needs.check-enrolment.outputs.enrolled == 'false'
     runs-on: ubuntu-latest
     steps:
       - id: get-app-token
@@ -82,10 +127,6 @@ jobs:
           uv tool install copier
           uv tool install pre-commit --with pre-commit-uv
 
-      - id: get-repo-custom-properties
-        name: Get Repository Custom Properties
-        uses: launchbynttdata/launch-workflows/.github/actions/get-custom-properties@c57235a204b77b6622a0e99fe29dca5eecf80b2f # 0.15.0
-
       # copier would otherwise apply the skeleton's newest tag, and run its tasks
       # under --trust, even if the tag sits on an unreviewed commit. It also renders
       # the version recorded in .copier-answers.yml, so the script requires that to
@@ -96,7 +137,7 @@ jobs:
       - id: select-skeleton-ref
         name: Select a Reviewed Skeleton Release
         env:
-          CUSTOM_PROPERTIES: ${{ steps.get-repo-custom-properties.outputs.properties }}
+          CUSTOM_PROPERTIES: ${{ needs.check-enrolment.outputs.properties }}
           RECOPY: ${{ inputs.recopy }}
           SCRIPT_URL: https://raw.githubusercontent.com/launchbynttdata/launch-workflows/${{ job.workflow_sha }}/.github/scripts/select-skeleton-ref.py
         run: |
@@ -122,7 +163,7 @@ jobs:
         name: Run Updates from Skeleton
         env:
           RECOPY: ${{ inputs.recopy }}
-          CUSTOM_PROPERTIES: ${{ steps.get-repo-custom-properties.outputs.properties }}
+          CUSTOM_PROPERTIES: ${{ needs.check-enrolment.outputs.properties }}
           SKELETON_REF: ${{ steps.select-skeleton-ref.outputs.ref }}
         run: |
           PRERELEASE=$(echo "$CUSTOM_PROPERTIES" | jq -r '.[] | select(.property_name == "prerelease") | .value')

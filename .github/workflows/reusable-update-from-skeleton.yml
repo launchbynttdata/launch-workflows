@@ -57,17 +57,23 @@ jobs:
             -H "Authorization: Bearer ${GITHUB_TOKEN}" \
             -H "X-GitHub-Api-Version: 2026-03-10" \
             "${API_URL}/repos/${REPOSITORY}/properties/values")
-          POLICY=$(jq -er 'if type == "array" and all(.[]; type == "object" and (.property_name | type) == "string")
+          # jq 1.6 exits 0 with -e on empty input, so an empty answer is refused here.
+          if [ -z "$PROPERTIES" ]; then
+            echo "The properties response was empty"
+            exit 1
+          fi
+          # The value stays JSON-encoded, so it's compared exactly and logged on one line.
+          POLICY=$(jq -ec 'if type == "array" and all(.[]; type == "object" and (.property_name | type) == "string")
               then . else error("the response isn'"'"'t a list of properties") end
             | [.[] | select(.property_name == "pr-review-policy") | .value]
             | if length == 1 and (.[0] | type) == "string" then .[0]
               else error("pr-review-policy is missing or not a single value") end' <<< "$PROPERTIES")
-          if [ "$POLICY" == "codeowner-review-automerge" ]; then
+          if [ "$POLICY" == '"codeowner-review-automerge"' ]; then
             ENROLLED=true
             {
               echo "### ⏭️ Skipped"
               echo ""
-              echo "This repository's pr-review-policy is codeowner-review-automerge, so its skeleton updates come from the central job."
+              echo "This repository's pr-review-policy is codeowner-review-automerge, so its skeleton updates, including any recopy, come from the central job."
             } >> "$GITHUB_STEP_SUMMARY"
           else
             ENROLLED=false

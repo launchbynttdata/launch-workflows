@@ -5,9 +5,9 @@ Keeps a repository in sync with its upstream [Copier](https://copier.readthedocs
 ```mermaid
 flowchart TD
   A[Workflow Triggered] --> P{pr-review-policy?}
-  P -- Read fails --> PF[Fail without a PR]
+  P -- Read fails, missing or invalid --> PF[Fail without a PR]
   P -- codeowner-review-automerge --> PS[Skip: the central job updates it]
-  P -- Anything else --> B[Install asdf tools]
+  P -- Any other value --> B[Install asdf tools]
   B --> S{Reviewed release selected?}
   S -- No --> X[Fail without a PR]
   S -- Yes --> C[Run copier update/recopy]

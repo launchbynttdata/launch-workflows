@@ -39,6 +39,7 @@ printf '%s' "$CURL_STUB_BODY"
 STUB
 chmod +x "${tmp}/bin/curl"
 
+jq_dir="$(dirname "$(command -v jq)")"
 failures=0
 fail() { echo "FAIL: $1"; failures=$((failures + 1)); }
 
@@ -46,11 +47,11 @@ fail() { echo "FAIL: $1"; failures=$((failures + 1)); }
 run() {
   : > "${tmp}/output"; : > "${tmp}/summary"; : > "${tmp}/calls"
   set +e
-  env -i PATH="${tmp}/bin:/usr/bin:/bin:/opt/homebrew/bin" HOME="$tmp" \
+  env -i PATH="${tmp}/bin:${jq_dir}:/usr/bin:/bin" HOME="$tmp" \
     GITHUB_OUTPUT="${tmp}/output" GITHUB_STEP_SUMMARY="${tmp}/summary" \
     GITHUB_TOKEN=token-for-tests API_URL=https://api.github.com REPOSITORY=launchbynttdata/tf-example \
     CURL_STUB_BODY="$1" CURL_STUB_STATUS="${2:-}" CURL_STUB_CALLS="${tmp}/calls" \
-    bash -e "${tmp}/properties.sh" > "${tmp}/log" 2>&1
+    "$BASH" -e "${tmp}/properties.sh" > "${tmp}/log" 2>&1
   rc=$?
   set -e
   out="$(cat "${tmp}/output")"
@@ -94,6 +95,14 @@ run "$(props '"codeowner-review-automerge"')"
 [[ $rc -eq 0 ]] || fail "automerge: exit $rc ($(cat "${tmp}/log"))"
 grep -qx "enrolled=true" <<< "$out" || fail "automerge: enrolled isn't true: ${out}"
 grep -q "central job" <<< "$summary" || fail "automerge: no summary"
+grep -q 'pr-review-policy: "codeowner-review-automerge"' "${tmp}/log" || fail "automerge: policy not logged JSON-encoded"
+
+# Only the exact value enrolls: a trailing newline, or a newline and a workflow command, doesn't.
+for value in '"codeowner-review-automerge\n"' '"codeowner-review-automerge\n::warning::x"' '" codeowner-review-automerge"'; do
+  run "$(props "$value")"
+  [[ $rc -eq 0 ]] && grep -qx "enrolled=false" <<< "$out" || fail "${value}: should count as not enrolled (rc ${rc}, ${out})"
+  grep -q '^::warning::' "${tmp}/log" && fail "${value}: logged a workflow command"
+done
 
 # A failed or unusable read fails the run, so the update job never starts.
 run "$(props '"codeowner-review"')" 503
@@ -106,6 +115,8 @@ for body in '<html>bad gateway</html>' '' '{"message":"Not Found"}' "$(props non
             '{"wrapped":{"property_name":"pr-review-policy","value":"codeowner-review-automerge"}}' \
             '[{"property_name":"pr-review-policy","value":"codeowner-review-automerge"},"stray"]' \
             '[{"value":"codeowner-review-automerge"}]' '"codeowner-review-automerge"' \
+            '[null,{"property_name":"pr-review-policy","value":"codeowner-review"}]' \
+            '[["x"],{"property_name":"pr-review-policy","value":"codeowner-review"}]' \
             "$(props '"codeowner-review"' '{"property_name":"pr-review-policy","value":"codeowner-review-automerge"}')"; do
   run "$body"
   [[ $rc -ne 0 ]] || fail "body ${body:0:60} didn't fail the run"
@@ -124,6 +135,12 @@ condition="$(yq '.jobs.update-from-skeleton.if' "$workflow")"
 [[ "$(yq '.jobs.check-enrolment.permissions | to_entries | map(.key + "=" + .value) | join(",")' "$workflow")" == "contents=read" ]] \
   || fail "check job permissions aren't contents: read only"
 grep -q "secrets\." <<< "$(yq '.jobs.check-enrolment' "$workflow")" && fail "check job uses a secret"
+# continue-on-error would turn a failed read back into a silent skip.
+[[ "$(yq '[.jobs.check-enrolment.continue-on-error, (.jobs.check-enrolment.steps[] | .continue-on-error)] | map(select(. != null)) | length' "$workflow")" == "0" ]] \
+  || fail "the check sets continue-on-error"
+[[ "$(yq '.jobs.check-enrolment.steps[] | select(.id == "properties") | .env | to_entries | map(.key + "=" + .value) | join(",")' "$workflow")" \
+   == 'GITHUB_TOKEN=${{ github.token }},API_URL=${{ github.api_url }},REPOSITORY=${{ github.repository }}' ]] \
+  || fail "the properties step's env isn't the workflow's own token, API URL and repository"
 # Every property read in the update job comes from the check, not a second, unchecked read.
 [[ "$(yq '[.jobs.update-from-skeleton.steps[] | select(.uses != null and (.uses | test("get-custom-properties")))] | length' "$workflow")" == "0" ]] \
   || fail "update job still reads properties itself"

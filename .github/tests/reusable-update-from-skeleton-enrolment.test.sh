@@ -10,7 +10,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 workflow="${1:-${here}/../workflows/reusable-update-from-skeleton.yml}"
 
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/enrolment-test.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
 yq '.jobs.check-enrolment.steps[] | select(.id == "properties") | .run' "$workflow" > "${tmp}/properties.sh"
@@ -24,6 +24,9 @@ mkdir "${tmp}/bin"
 cat > "${tmp}/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$CURL_STUB_CALLS"
+authorised=false
+for arg in "$@"; do [[ "$arg" == "Authorization: Bearer token-for-tests" ]] && authorised=true; done
+if ! $authorised; then echo "curl: (22) The requested URL returned error: 401" >&2; exit 22; fi
 if [[ -n "${CURL_STUB_STATUS:-}" ]]; then
   for arg in "$@"; do
     if [[ "$arg" == "--fail" ]]; then
@@ -73,10 +76,18 @@ grep -q -- "--fail" <<< "$calls" || fail "curl called without --fail: ${calls}"
 grep -q "https://api.github.com/repos/launchbynttdata/tf-example/properties/values" <<< "$calls" \
   || fail "wrong properties URL: ${calls}"
 
-for policy in standard-review codeowner-review-automerge-later Codeowner-Review-Automerge; do
+for policy in standard-review codeowner-review-automerge-later Codeowner-Review-Automerge ""; do
   run "$(props "\"${policy}\"")"
-  [[ $rc -eq 0 ]] && grep -qx "enrolled=false" <<< "$out" || fail "${policy}: should count as not enrolled (rc ${rc}, ${out})"
+  [[ $rc -eq 0 ]] && grep -qx "enrolled=false" <<< "$out" || fail "'${policy}': should count as not enrolled (rc ${rc}, ${out})"
+  [[ $(grep -c '^properties=\[' <<< "$out") -eq 1 ]] || fail "'${policy}': properties not passed on as one line"
+  [[ -z "$summary" ]] || fail "'${policy}': wrote a summary"
 done
+
+# A pretty-printed body still reaches GITHUB_OUTPUT as one line.
+run "$(props '"codeowner-review"' | jq .)"
+[[ $rc -eq 0 ]] || fail "pretty body: exit $rc"
+[[ $(wc -l < "${tmp}/output") -eq 2 ]] || fail "pretty body: GITHUB_OUTPUT has $(wc -l < "${tmp}/output") lines, not 2"
+grep -q '^properties=\[{"property_name":"prerelease"' <<< "$out" || fail "pretty body: properties not compacted: ${out}"
 
 # Enrolled: skipped, and the summary says why.
 run "$(props '"codeowner-review-automerge"')"
@@ -90,7 +101,11 @@ run "$(props '"codeowner-review"')" 503
 grep -q "^enrolled=" <<< "$out" && fail "HTTP 503 still wrote enrolled"
 run "$(props '"codeowner-review"')" 404
 [[ $rc -ne 0 ]] || fail "HTTP 404 didn't fail the run"
+grep -q "^enrolled=" <<< "$out" && fail "HTTP 404 still wrote enrolled"
 for body in '<html>bad gateway</html>' '' '{"message":"Not Found"}' "$(props none)" "$(props null)" "$(props '["a"]')" \
+            '{"wrapped":{"property_name":"pr-review-policy","value":"codeowner-review-automerge"}}' \
+            '[{"property_name":"pr-review-policy","value":"codeowner-review-automerge"},"stray"]' \
+            '[{"value":"codeowner-review-automerge"}]' '"codeowner-review-automerge"' \
             "$(props '"codeowner-review"' '{"property_name":"pr-review-policy","value":"codeowner-review-automerge"}')"; do
   run "$body"
   [[ $rc -ne 0 ]] || fail "body ${body:0:60} didn't fail the run"
@@ -104,6 +119,8 @@ condition="$(yq '.jobs.update-from-skeleton.if' "$workflow")"
 [[ "$condition" == "needs.check-enrolment.outputs.enrolled == 'false'" ]] || fail "update job if: ${condition}"
 [[ "$(yq '.jobs.check-enrolment.outputs.enrolled' "$workflow")" == '${{ steps.properties.outputs.enrolled }}' ]] \
   || fail "check job doesn't output enrolled"
+[[ "$(yq '.jobs.check-enrolment.outputs.properties' "$workflow")" == '${{ steps.properties.outputs.properties }}' ]] \
+  || fail "check job doesn't output properties"
 [[ "$(yq '.jobs.check-enrolment.permissions | to_entries | map(.key + "=" + .value) | join(",")' "$workflow")" == "contents=read" ]] \
   || fail "check job permissions aren't contents: read only"
 grep -q "secrets\." <<< "$(yq '.jobs.check-enrolment' "$workflow")" && fail "check job uses a secret"

@@ -4,7 +4,10 @@ Keeps a repository in sync with its upstream [Copier](https://copier.readthedocs
 
 ```mermaid
 flowchart TD
-  A[Workflow Triggered] --> B[Install asdf tools]
+  A[Workflow Triggered] --> P{pr-review-policy?}
+  P -- Read fails, missing or invalid --> PF[Fail without a PR]
+  P -- codeowner-review-automerge --> PS[Skip: the central job updates it]
+  P -- Any other value --> B[Install asdf tools]
   B --> S{Reviewed release selected?}
   S -- No --> X[Fail without a PR]
   S -- Yes --> C[Run copier update/recopy]
@@ -18,6 +21,7 @@ flowchart TD
 
 ## Behavior
 
+0. **Enrolment check** — A first job reads the repository's custom properties with the workflow's own token. If `pr-review-policy` is `codeowner-review-automerge`, the repository gets skeleton updates from a central job instead, so the workflow stops there and says so in the run summary; it doesn't mint the app token or run anything from the repository, and that includes a requested recopy. If the properties can't be read, or `pr-review-policy` is missing or not a single text value, the run fails, so an API outage shows up as a failed run rather than quietly stopping updates. The properties read here are also what the later steps use for `prerelease`.
 1. **Tool installation** — Installs tools defined in the repository's `.tool-versions` file via asdf (with caching), then installs Copier and pre-commit via uv.
 2. **Release selection** — Before copier runs, `.github/scripts/select-skeleton-ref.py` reads `.copier-answers.yml` with a YAML parser, as copier does, and checks that `_src_path` names the official skeleton and that the recorded `_commit` is a version tag on the skeleton's `main` branch. It then picks the newest version tag on `main` (including prereleases when the repository's `prerelease` custom property is `true`) and never moves to an older version than the one recorded. The answers file must give every key only once, with top-level keys in printable ASCII, and the same `_src_path` and `_commit` when read line by line, so what a person reads in it is what copier uses. A recopy doesn't render the recorded version, so it doesn't check `_commit`; that's how a repository whose recorded version fails the check is repaired. It still won't move to an older release than a recorded version that is a version tag on `main`. If any check fails, the workflow fails without opening a pull request.
 3. **Copier update** — Runs `copier update --defaults --trust --vcs-ref <selected tag>` to apply that release. If the repository's `prerelease` custom property is `true`, the `--prereleases` flag is added as well.

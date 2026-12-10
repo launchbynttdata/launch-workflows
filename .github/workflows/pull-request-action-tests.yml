@@ -41,3 +41,6 @@ jobs:
 
       - name: Test skeleton release selection and its wiring
         run: uv run --no-project --with packaging --with pyyaml python3 .github/tests/select-skeleton-ref.test.py
+
+      - name: Test that enrolled repositories are skipped
+        run: .github/tests/reusable-update-from-skeleton-enrolment.test.sh

@@ -5,7 +5,9 @@ Keeps a repository in sync with its upstream [Copier](https://copier.readthedocs
 ```mermaid
 flowchart TD
   A[Workflow Triggered] --> B[Install asdf tools]
-  B --> C[Run copier update/recopy]
+  B --> S{Reviewed release selected?}
+  S -- No --> X[Fail without a PR]
+  S -- Yes --> C[Run copier update/recopy]
   C --> D{Changes detected?}
   D -- No --> E[Done]
   D -- Yes --> F{Merge conflicts?}
@@ -17,12 +19,13 @@ flowchart TD
 ## Behavior
 
 1. **Tool installation** — Installs tools defined in the repository's `.tool-versions` file via asdf (with caching), then installs Copier and pre-commit via uv.
-2. **Copier update** — Runs `copier update --defaults --trust` to pull the latest changes from the skeleton template. If the repository's `prerelease` custom property is `true`, the `--prerelease` flag is added to pick up prerelease skeleton versions.
-3. **Recopy mode** — When `recopy` is set to `true`, runs `copier recopy --defaults --trust --overwrite` instead, which overwrites all templated files. Recopy PRs always require manual review.
-4. **Pre-commit validation** — If a `.pre-commit-config.yaml` exists, validation runs in two phases:
+2. **Release selection** — Before copier runs, `.github/scripts/select-skeleton-ref.py` reads `.copier-answers.yml` with a YAML parser, as copier does, and checks that `_src_path` names the official skeleton and that the recorded `_commit` is a version tag on the skeleton's `main` branch. It then picks the newest version tag on `main` (including prereleases when the repository's `prerelease` custom property is `true`) and never moves to an older version than the one recorded. The answers file must give every key only once, with top-level keys in printable ASCII, and the same `_src_path` and `_commit` when read line by line, so what a person reads in it is what copier uses. A recopy doesn't render the recorded version, so it doesn't check `_commit`; that's how a repository whose recorded version fails the check is repaired. It still won't move to an older release than a recorded version that is a version tag on `main`. If any check fails, the workflow fails without opening a pull request.
+3. **Copier update** — Runs `copier update --defaults --trust --vcs-ref <selected tag>` to apply that release. If the repository's `prerelease` custom property is `true`, the `--prereleases` flag is added as well.
+4. **Recopy mode** — When `recopy` is set to `true`, the release is selected the same way, then `copier recopy --defaults --trust --vcs-ref <selected tag> --overwrite` runs instead and overwrites all templated files. Recopy PRs always require manual review.
+5. **Pre-commit validation** — If a `.pre-commit-config.yaml` exists, validation runs in two phases:
    - First, `check-merge-conflict` runs against all files. If merge conflict markers are found, the PR is flagged for manual review.
    - If no conflicts are found, all pre-commit hooks run against all files. Any automatic fixes (formatting, trailing whitespace, etc.) are included in the resulting commit.
-5. **Pull request creation**:
+6. **Pull request creation**:
    - If pre-commit passes and recopy is not enabled, a PR titled `chore: update from skeleton` is created with auto-merge enabled.
    - If pre-commit fails (merge conflicts) or recopy is enabled, a PR titled `fix: update from skeleton` is created and flagged for manual review. Any files with merge conflict markers are listed in the PR body.
 
